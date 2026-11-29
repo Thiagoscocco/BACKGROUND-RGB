@@ -1,0 +1,36 @@
+# Ambientes virtuais e configuracoes locais
+.venv/
+.venv-*/
+venv/
+.env
+.env.*
+.agents/
+.aws/
+.codex/
+
+# Python e ferramentas de desenvolvimento
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Pacotes gerados
+/build/
+/dist/
+
+# Resultados gerados dentro do projeto
+resultados_classificacao*.xlsx
+*_processada*.png
+processamento_A4_*.png
+comparativo_A4_*.png
+
+# Sistema e editores
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.log
