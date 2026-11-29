@@ -44,7 +44,7 @@ A planilha é gerada pela opção **Salvar Processamento**. Os percentuais de pl
 - `processing/`: índices de cor, segmentação e ajustes.
 - `directed_classification/`: calibração e classificação dirigida.
 - `utils/`: métricas e conversões de cor.
-- `logo_thiago.png`, `logo_thiago_icon.png` e `logo_thiago.ico`: marca usada na interface, na exportação e no instalador.
+- `assets/`: `logo_thiago.png` para o canvas e o rodapé; `logo_thiago.ico` para os ícones da janela, do executável e do instalador.
 - `installer/`: especificação do PyInstaller e instalador Windows.
 
 ## Gerar executável no Windows

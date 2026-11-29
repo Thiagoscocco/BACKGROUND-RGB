@@ -2,6 +2,7 @@
 from tkinter import ttk
 from pathlib import Path
 import sv_ttk
+from PIL import Image, ImageTk
 
 from ui.canvas_view import CanvasView
 from ui.controls_frame import ControlsFrame, DEFAULT_CONTROLS_PALETTE
@@ -54,12 +55,13 @@ class AppWindow(tk.Tk):
         self.title("BackgroundRGB")
         self.minsize(900, 600)
         self._icon_image = None
-        icon_path = APP_ROOT / "logo_thiago_icon.png"
+        icon_path = APP_ROOT / "assets" / "logo_thiago.ico"
         if icon_path.exists():
             try:
-                self._icon_image = tk.PhotoImage(file=str(icon_path))
+                with Image.open(icon_path) as icon_file:
+                    self._icon_image = ImageTk.PhotoImage(icon_file.convert("RGBA"))
                 self.iconphoto(False, self._icon_image)
-            except tk.TclError:
+            except (OSError, tk.TclError):
                 self._icon_image = None
 
         # barra superior: titulo + botao de tema

@@ -17,7 +17,7 @@ from utils.metrics import calculate_percentages_with_discard
 from directed_classification import DirectedClassificationEngine
 
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-PRIMARY_LOGO_PATH = os.path.join(BASE_DIR, "logo_thiago.png")
+PRIMARY_LOGO_PATH = os.path.join(BASE_DIR, "assets", "logo_thiago.png")
 SUPPORTED_IMAGE_EXTENSIONS = (".jpg", ".jpeg", ".png")
 SUPPORTED_IMAGE_FILETYPES = [("Imagens", "*.jpg *.jpeg *.png *.JPG *.JPEG *.PNG")]
 

@@ -694,7 +694,7 @@ class CanvasView(tk.Canvas):
     # ------------------------------
     def _load_watermark_image(self):
         """Carrega a logo para ser usada como marca d'agua."""
-        logo_path = Path(__file__).resolve().parent.parent / "logo_thiago.png"
+        logo_path = Path(__file__).resolve().parent.parent / "assets" / "logo_thiago.png"
         if not logo_path.exists():
             return None
         try:
