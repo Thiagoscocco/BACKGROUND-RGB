@@ -74,6 +74,12 @@ class AppWindow(tk.Tk):
             command=self._toggle_theme
         )
         self.btn_theme.pack(side="right")
+        self.btn_analysis = ttk.Button(
+            top_bar,
+            text="Análise de dados",
+            command=self._open_analysis_window
+        )
+        self.btn_analysis.pack(side="right", padx=(0, 8))
 
         # area principal
         content = ttk.Frame(self)
@@ -319,6 +325,15 @@ class AppWindow(tk.Tk):
             foreground=palette["footer_fg"]
         )
         self.footer.configure(style="Footer.TLabel")
+
+    def _open_analysis_window(self):
+        from ui.analysis_window import AnalysisWindow
+
+        if getattr(self, "analysis_window", None) is not None and self.analysis_window.winfo_exists():
+            self.analysis_window.lift()
+            self.analysis_window.focus_set()
+            return
+        self.analysis_window = AnalysisWindow(self)
 
     def _set_current_image_name(self, file_name):
         if file_name:

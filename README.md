@@ -32,10 +32,12 @@ python main.py
 
 1. Carregue uma imagem JPG, JPEG ou PNG, ou selecione uma pasta para processamento em lote.
 2. Selecione áreas de palhada e solo para calibrar a classificação. A calibração pode ser salva e carregada em arquivos `.iop.json`.
-3. Faça o recorte antes da classificação, se necessário. Use **Processar** ou **Processar todas**, ajuste a sensibilidade e marque áreas para descarte conforme necessário.
-4. Em **Salvar Processamento**, escolha imagens PNG, planilha Excel `.xlsx` ou ambos. Para lotes, há opções de imagens individuais e folhas A4.
+3. Faça o recorte antes da classificação, se necessário. Use **Processar** ou **Processar Lote**, ajuste a sensibilidade e marque áreas para descarte conforme necessário.
+4. Em **Salvar Processamento**, escolha imagens PNG, planilha Excel `.xlsx` e/ou dados CSV. Para lotes, as opções de imagens individuais, agrupadas e comparativas podem ser combinadas.
+5. Para guardar os dados de cada talhão, marque **Dados CSV para análise** e escolha uma pasta própria para os CSVs. O arquivo recebe o nome da pasta original das imagens: `talhao_1/` gera `talhao_1.csv`.
+6. Reúna os arquivos CSV e/ou as planilhas `.xlsx` dos talhões na mesma pasta, com um arquivo por talhão e nomes distintos. Abra **Análise de dados**, selecione essa pasta e escolha os gráficos. A janela mostra a composição média empilhada e painéis A4 por talhão. **Salvar análise** grava os gráficos, o resumo por talhão e os dados consolidados na pasta escolhida.
 
-A planilha é gerada pela opção **Salvar Processamento**. Os percentuais de planta, palhada e solo desconsideram os pixels marcados para descarte.
+A análise atual reúne dados de uma coleta no mesmo dia; comparações temporais ainda não fazem parte desse fluxo. A planilha e o CSV são gerados por **Salvar Processamento**. Os percentuais de planta, palhada e solo desconsideram os pixels marcados para descarte.
 
 ## Estrutura
 
@@ -43,6 +45,7 @@ A planilha é gerada pela opção **Salvar Processamento**. Os percentuais de pl
 - `ui/`: janela, controles e canvas.
 - `processing/`: índices de cor, segmentação e ajustes.
 - `directed_classification/`: calibração e classificação dirigida.
+- `analysis/`: leitura dos arquivos CSV e XLSX, resumo estatístico e gráficos.
 - `utils/`: métricas e conversões de cor.
 - `assets/`: `logo_thiago.png` para o canvas e o rodapé; `logo_thiago.ico` para os ícones da janela, do executável e do instalador.
 - `installer/`: especificação do PyInstaller e instalador Windows.

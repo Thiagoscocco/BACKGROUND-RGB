@@ -146,6 +146,23 @@ class CanvasView(tk.Canvas):
         self._reset_view()
         self._render(self.current_img)
 
+    def clear_image(self):
+        """Limpa a imagem exibida quando o lote não tem mais itens."""
+        self.current_img = None
+        self.original_img_bgr = None
+        self.image_tk = None
+        self.image_id = None
+        self.discard_mask = None
+        self.discard_actions.clear()
+        self.directed_rectangles = {"straw": [], "soil": []}
+        self.directed_target = None
+        self.draw_mode = False
+        self.crop_mode = False
+        self.delete("all")
+        self.watermark_id = None
+        self._watermark_visible = False
+        self._maybe_show_watermark()
+
     def display_array(self, img_bgr):
         """Exibe diretamente uma imagem (overlay/mapa/invertido)."""
         if img_bgr is None:

@@ -1,6 +1,7 @@
 ﻿import os
 import re
 import json
+import csv
 import tempfile
 import tkinter as tk
 from tkinter import filedialog
@@ -161,24 +162,43 @@ class ControlsFrame(tk.Frame):
         self.btn_next_batch.grid(row=0, column=1, sticky="ew", padx=(4, 0))
 
         metrics_frame = self._create_section_frame("Percentuais")
+        metrics_tabs = ttk.Notebook(metrics_frame)
+        metrics_tabs.pack(fill="x")
+        image_metrics_tab = ttk.Frame(metrics_tabs, padding=(4, 8, 4, 4))
+        batch_metrics_tab = ttk.Frame(metrics_tabs, padding=(4, 8, 4, 4))
+        metrics_tabs.add(image_metrics_tab, text="Imagem")
+        metrics_tabs.add(batch_metrics_tab, text="Média do lote")
         self.metric_vars = {
             "planta": tk.StringVar(value="0%"),
             "palha": tk.StringVar(value="0%"),
             "solo": tk.StringVar(value="0%"),
             "descarte": tk.StringVar(value="0%")
         }
-        self.planta_row = self._create_metric_row(metrics_frame, "Planta", "#2f9e44", self.metric_vars["planta"])
-        self.palha_row = self._create_metric_row(metrics_frame, "Palha", "#c9a227", self.metric_vars["palha"])
-        self.solo_row = self._create_metric_row(metrics_frame, "Solo", "#8a5a44", self.metric_vars["solo"])
+        self.planta_row = self._create_metric_row(image_metrics_tab, "Planta", "#2f9e44", self.metric_vars["planta"])
+        self.palha_row = self._create_metric_row(image_metrics_tab, "Palha", "#c9a227", self.metric_vars["palha"])
+        self.solo_row = self._create_metric_row(image_metrics_tab, "Solo", "#8a5a44", self.metric_vars["solo"])
         self.descarte_row = self._create_metric_row(
-            metrics_frame,
+            image_metrics_tab,
             "Descarte",
             "#b02a37",
             self.metric_vars["descarte"]
         )
         self.descarte_row.pack_forget()
+        self.batch_mean_vars = {
+            key: tk.StringVar(value="0%") for key in ("planta", "palha", "solo")
+        }
+        self.batch_mean_status_var = tk.StringVar(value="Processe o lote para ver a média.")
+        ttk.Label(batch_metrics_tab, textvariable=self.batch_mean_status_var).pack(anchor="w", pady=(0, 4))
+        self._create_metric_row(batch_metrics_tab, "Planta", "#2f9e44", self.batch_mean_vars["planta"])
+        self.batch_mean_palha_row = self._create_metric_row(
+            batch_metrics_tab, "Palha", "#c9a227", self.batch_mean_vars["palha"]
+        )
+        self.batch_mean_solo_row = self._create_metric_row(
+            batch_metrics_tab, "Solo", "#8a5a44", self.batch_mean_vars["solo"]
+        )
         self._update_palha_metric_visibility()
         self.view_mode = tk.StringVar(value="Overlay")
+        metrics_tabs.bind("<<NotebookTabChanged>>", lambda _event: self._update_batch_mean_display())
 
         directed_frame = self._create_section_frame(
             "Calibração das classes",
@@ -295,7 +315,7 @@ class ControlsFrame(tk.Frame):
             start_collapsed=True
         )
 
-        self.reduce_quality_var = tk.BooleanVar(value=True)
+        self.reduce_quality_var = tk.BooleanVar(value=False)
         ttk.Checkbutton(
             options_frame,
             text="Reduzir qualidade da imagem",
@@ -309,6 +329,13 @@ class ControlsFrame(tk.Frame):
             command=self._on_ignore_straw_toggle,
             style="Switch.TCheckbutton"
         ).pack(anchor="w", pady=(0, 6))
+        self.btn_remove_batch_image = ttk.Button(
+            options_frame,
+            text="Remover esta imagem do lote",
+            command=self.remove_current_batch_image,
+            state="disabled"
+        )
+        self.btn_remove_batch_image.pack(fill="x", pady=(4, 0))
 
         self._update_batch_controls_state()
 
@@ -542,6 +569,30 @@ class ControlsFrame(tk.Frame):
         if hasattr(self, "descarte_row") and self.descarte_row.winfo_ismapped():
             self.descarte_row.pack_forget()
 
+    def _update_batch_mean_display(self):
+        ready = (
+            self.batch_mode_var.get()
+            and self.processed_batch_results
+            and self._batch_results_signature == self._current_batch_results_signature()
+        )
+        if not ready:
+            self.batch_mean_status_var.set("Processe o lote para ver a média.")
+            for value in self.batch_mean_vars.values():
+                value.set("0%")
+            return
+        totals = {"planta_%": 0.0, "palha_%": 0.0, "solo_%": 0.0}
+        for _name, _img, seg_map, _discard_mask in self.processed_batch_results:
+            metrics = calculate_percentages(seg_map)
+            if self.invert_class_var.get():
+                metrics = self._invert_metrics_for_display(metrics)
+            metrics = self._merge_straw_into_soil(metrics)
+            for key in totals:
+                totals[key] += float(metrics.get(key, 0))
+        count = len(self.processed_batch_results)
+        self.batch_mean_status_var.set(f"Média de {count} imagem(ns)")
+        for name in ("planta", "palha", "solo"):
+            self.batch_mean_vars[name].set(f"{totals[name + '_%'] / count:.2f}%")
+
     def _on_sensitivity_change(self, *_):
         if self._applying_sensitivity:
             return
@@ -707,9 +758,6 @@ class ControlsFrame(tk.Frame):
     # ------------------------------------------------------------------
     # PROCESSAMENTO EM LOTE
     # ------------------------------------------------------------------
-    def _handle_batch_folder_request(self):
-        return self._choose_batch_directory()
-
     def _natural_sort_key(self, name):
         parts = re.split(r"(\d+)", name)
         key = []
@@ -727,15 +775,15 @@ class ControlsFrame(tk.Frame):
         folder = filedialog.askdirectory()
         if not folder:
             return ""
-        self._capture_current_batch_selections()
-        self.batch_folder_path = folder
-        self.batch_folder_var.set(folder)
         has_images = self._load_batch_images_from_folder(folder)
         if not has_images:
             messagebox.showwarning(
                 "Processamento em Lote",
                 "Nenhuma imagem válida encontrada na pasta selecionada."
             )
+            return ""
+        self.batch_folder_path = folder
+        self.batch_folder_var.set(folder)
         return folder
 
     def _load_batch_images_from_folder(self, folder):
@@ -755,6 +803,8 @@ class ControlsFrame(tk.Frame):
                 f"Não foi possível acessar a pasta selecionada.\n{exc}"
             )
             entries = []
+        if not entries:
+            return False
         self.batch_images = entries
         self.processed_batch_results = []
         self.processed_batch_details = {}
@@ -770,6 +820,7 @@ class ControlsFrame(tk.Frame):
             self.batch_info_var.set("Nenhuma imagem disponivel")
         self._update_batch_controls_state()
         self._notify_batch_progress()
+        self._update_batch_mean_display()
         return bool(entries)
 
     def _load_batch_image_at_index(self, idx):
@@ -819,40 +870,11 @@ class ControlsFrame(tk.Frame):
         self._toggle_finish_button("straw", False)
         self._toggle_finish_button("soil", False)
 
-    def _on_batch_mode_toggle(self):
-        if self.batch_mode_var.get():
-            if not self.batch_images:
-                folder = self._handle_batch_folder_request()
-                if not folder or not self.batch_images:
-                    self.batch_mode_var.set(False)
-                    self._update_batch_controls_state()
-                    return
-            self.batch_index = -1
-            self.batch_next_index = 0
-            self._update_batch_controls_state()
-            self.load_next_batch_image()
-        else:
-            self._deactivate_batch_mode()
-
     def _on_load_batch_button(self):
-        if not self.batch_mode_var.get():
-            self.batch_mode_var.set(True)
-            self._on_batch_mode_toggle()
+        folder = self._choose_batch_directory()
+        if not folder:
             return
-        if self._batch_completed or self._batch_fully_processed:
-            folder = self._handle_batch_folder_request()
-            if folder and self.batch_images:
-                self.batch_index = -1
-                self.batch_next_index = 0
-                self.load_next_batch_image()
-            return
-        if not self.batch_images:
-            folder = self._handle_batch_folder_request()
-            if folder and self.batch_images:
-                self.batch_index = -1
-                self.batch_next_index = 0
-                self.load_next_batch_image()
-            return
+        self.batch_mode_var.set(True)
         self.load_next_batch_image()
 
     def _deactivate_batch_mode(self):
@@ -866,6 +888,7 @@ class ControlsFrame(tk.Frame):
             self.batch_info_var.set("Nenhuma pasta selecionada")
         self._update_batch_controls_state()
         self._notify_batch_progress()
+        self._update_batch_mean_display()
 
     def _update_batch_controls_state(self):
         if getattr(self, "btn_load_image", None) is None:
@@ -883,6 +906,9 @@ class ControlsFrame(tk.Frame):
         if getattr(self, "btn_process_all", None) is not None:
             can_process_all = bool(has_batch and self.directed_engine.is_ready())
             self.btn_process_all.config(state="normal" if can_process_all else "disabled")
+        if getattr(self, "btn_remove_batch_image", None) is not None:
+            can_remove = has_batch and 0 <= self.batch_index < len(self.batch_images)
+            self.btn_remove_batch_image.config(state="normal" if can_remove else "disabled")
 
     def _notify_batch_progress(self):
         if callable(self.batch_progress_callback):
@@ -964,6 +990,51 @@ class ControlsFrame(tk.Frame):
             "Não foi possível carregar a imagem anterior do lote."
         )
         self._update_batch_controls_state()
+
+    def remove_current_batch_image(self):
+        if not self.batch_mode_var.get() or not 0 <= self.batch_index < len(self.batch_images):
+            return
+        index = self.batch_index
+        file_path = self.batch_images[index]
+        cache_is_current = self._batch_results_signature == self._current_batch_results_signature()
+        self.batch_images.pop(index)
+        self.batch_calibration_selections.pop(file_path, None)
+        self.processed_batch_details.pop(os.path.abspath(file_path), None)
+        if cache_is_current:
+            self.processed_batch_results = [
+                item for item in self.processed_batch_results
+                if item[0] != os.path.basename(file_path)
+            ]
+            self._batch_results_signature = self._current_batch_results_signature()
+        else:
+            self.processed_batch_results = []
+            self.processed_batch_details = {}
+            self._batch_results_signature = None
+            self._batch_fully_processed = False
+        self.batch_index = -1
+        self.batch_next_index = 0
+        self._batch_completed = False
+        candidates = list(range(index, len(self.batch_images))) + list(range(index - 1, -1, -1))
+        if not any(self._load_batch_image_at_index(candidate) for candidate in candidates):
+            self._batch_fully_processed = False
+            self.batch_mode_var.set(False)
+            self.current_image_path = None
+            self.img_original = None
+            self.indices = None
+            self.seg_map = None
+            self.base_seg_map = None
+            self.canvas_view.clear_image()
+            self._reset_metric_vars()
+            self._directed_committed = {"straw": 0, "soil": 0}
+            self.batch_info_var.set(
+                "Nenhuma imagem no lote" if not self.batch_images else "Nenhuma imagem válida no lote"
+            )
+            if self.image_name_callback:
+                self.image_name_callback("")
+            self._sync_directed_controls()
+            self._update_batch_controls_state()
+            self._notify_batch_progress()
+        self._update_batch_mean_display()
 
     @staticmethod
     def _scale_directed_slider(value, center, factor, min_val, max_val):
@@ -1093,6 +1164,7 @@ class ControlsFrame(tk.Frame):
     def _on_ignore_straw_toggle(self):
         self._update_palha_metric_visibility()
         self.update_metrics_display()
+        self._update_batch_mean_display()
         self._sync_directed_controls()
         self._update_directed_status()
 
@@ -1100,14 +1172,20 @@ class ControlsFrame(tk.Frame):
         if not hasattr(self, "palha_row"):
             return
         if self.ignore_straw_var.get():
-            if self.palha_row.winfo_ismapped():
+            if self.palha_row.winfo_manager():
                 self.palha_row.pack_forget()
+            if self.batch_mean_palha_row.winfo_manager():
+                self.batch_mean_palha_row.pack_forget()
         else:
-            if not self.palha_row.winfo_ismapped():
+            if not self.palha_row.winfo_manager():
                 kwargs = {"fill": "x", "pady": 2}
                 if hasattr(self, "solo_row") and self.solo_row.winfo_manager():
                     kwargs["before"] = self.solo_row
                 self.palha_row.pack(**kwargs)
+            if not self.batch_mean_palha_row.winfo_manager():
+                self.batch_mean_palha_row.pack(
+                    fill="x", pady=2, before=self.batch_mean_solo_row
+                )
 
     def _invert_metrics_for_display(self, metrics: dict) -> dict:
         if metrics is None:
@@ -1195,21 +1273,25 @@ class ControlsFrame(tk.Frame):
         dialog.resizable(False, False)
         dialog.grab_set()
 
-        output_var = tk.StringVar(value="png")
-        layout_var = tk.StringVar(value="individual")
+        is_batch = bool(self.batch_mode_var.get() and self.batch_images)
+        save_png_var = tk.BooleanVar(value=True)
+        save_excel_var = tk.BooleanVar(value=False)
+        save_csv_var = tk.BooleanVar(value=is_batch)
+        individual_var = tk.BooleanVar(value=True)
+        grouped_var = tk.BooleanVar(value=False)
+        comparison_var = tk.BooleanVar(value=False)
         footer_var = tk.BooleanVar(value=self.save_with_footer_var.get())
         ignore_straw_var = tk.BooleanVar(value=self.ignore_straw_var.get())
-        is_batch = bool(self.batch_mode_var.get() and self.batch_images)
 
         body = ttk.Frame(dialog, padding=16)
         body.pack(fill="both", expand=True)
         ttk.Label(body, text="O que deseja salvar?").pack(anchor="w")
-        for label, value in (
-            ("Imagens em PNG", "png"),
-            ("Planilha do Excel", "excel"),
-            ("Imagens PNG e planilha do Excel", "both")
-        ):
-            ttk.Radiobutton(body, text=label, variable=output_var, value=value).pack(anchor="w", padx=(8, 0), pady=2)
+        ttk.Checkbutton(body, text="Imagens em PNG", variable=save_png_var).pack(anchor="w", padx=(8, 0), pady=2)
+        ttk.Checkbutton(body, text="Planilha do Excel", variable=save_excel_var).pack(anchor="w", padx=(8, 0), pady=2)
+        ttk.Checkbutton(
+            body, text="Dados CSV para análise", variable=save_csv_var,
+            state="normal" if is_batch else "disabled"
+        ).pack(anchor="w", padx=(8, 0), pady=2)
 
         ttk.Separator(body).pack(fill="x", pady=10)
         ttk.Label(body, text="Opções das imagens").pack(anchor="w")
@@ -1218,32 +1300,21 @@ class ControlsFrame(tk.Frame):
 
         ttk.Separator(body).pack(fill="x", pady=10)
         ttk.Label(body, text="Organização das imagens").pack(anchor="w")
-        ttk.Radiobutton(
+        ttk.Checkbutton(
             body,
             text="Salvar imagens individualmente",
-            variable=layout_var,
-            value="individual"
+            variable=individual_var
         ).pack(anchor="w", padx=(8, 0), pady=2)
-        grouped_radio = ttk.Radiobutton(
+        ttk.Checkbutton(
             body,
-            text="Agrupar 10 imagens por folha A4",
-            variable=layout_var,
-            value="a4",
-            state="normal" if is_batch else "disabled"
-        )
-        grouped_radio.pack(anchor="w", padx=(8, 0), pady=2)
-        ttk.Radiobutton(
-            body,
-            text="Ambos: imagens individuais e folhas A4",
-            variable=layout_var,
-            value="both",
+            text="Agrupar imagens processadas (10 por folha A4)",
+            variable=grouped_var,
             state="normal" if is_batch else "disabled"
         ).pack(anchor="w", padx=(8, 0), pady=2)
-        ttk.Radiobutton(
+        ttk.Checkbutton(
             body,
-            text="Comparativa: original + mapa (até 4 comparações por folha A4)",
-            variable=layout_var,
-            value="compare"
+            text="Agrupar imagens comparativas (até 4 por folha A4)",
+            variable=comparison_var
         ).pack(anchor="w", padx=(8, 0), pady=2)
         if not is_batch:
             ttk.Label(body, text="A opção A4 fica disponível ao carregar um lote.").pack(anchor="w", padx=(8, 0))
@@ -1252,9 +1323,19 @@ class ControlsFrame(tk.Frame):
         buttons.pack(fill="x", pady=(14, 0))
 
         def submit():
+            if not any((save_png_var.get(), save_excel_var.get(), save_csv_var.get())):
+                messagebox.showwarning("Salvar Processamento", "Selecione ao menos um formato para salvar.", parent=dialog)
+                return
+            if save_png_var.get() and not any((individual_var.get(), grouped_var.get(), comparison_var.get())):
+                messagebox.showwarning("Salvar Processamento", "Selecione ao menos uma organização das imagens.", parent=dialog)
+                return
             options = {
-                "output": output_var.get(),
-                "layout": layout_var.get(),
+                "save_png": save_png_var.get(),
+                "save_excel": save_excel_var.get(),
+                "save_csv": save_csv_var.get(),
+                "individual": individual_var.get(),
+                "grouped": grouped_var.get(),
+                "comparison": comparison_var.get(),
                 "footer": footer_var.get(),
                 "ignore_straw": ignore_straw_var.get()
             }
@@ -1359,10 +1440,30 @@ class ControlsFrame(tk.Frame):
         previous_info = self.batch_info_var.get()
         self.btn_process_all.config(state="disabled")
         self._batch_fully_processed = False
+        progress_dialog = tk.Toplevel(self)
+        progress_dialog.title("Processando lote")
+        progress_dialog.transient(self.winfo_toplevel())
+        progress_dialog.resizable(False, False)
+        progress_dialog.protocol("WM_DELETE_WINDOW", lambda: None)
+        progress_body = ttk.Frame(progress_dialog, padding=20)
+        progress_body.pack(fill="both", expand=True)
+        progress_text = tk.StringVar(value=f"Processando imagem 1 de {total}...")
+        ttk.Label(progress_body, textvariable=progress_text).pack(anchor="w", pady=(0, 10))
+        progress_bar = ttk.Progressbar(progress_body, mode="determinate", maximum=total, length=340)
+        progress_bar.pack(fill="x")
+        progress_dialog.update_idletasks()
+        parent_window = self.winfo_toplevel()
+        x = parent_window.winfo_rootx() + (parent_window.winfo_width() - progress_dialog.winfo_width()) // 2
+        y = parent_window.winfo_rooty() + (parent_window.winfo_height() - progress_dialog.winfo_height()) // 2
+        progress_dialog.geometry(f"+{x}+{y}")
+        progress_dialog.lift()
+        progress_dialog.update_idletasks()
         try:
             for index, file_path in enumerate(self.batch_images, start=1):
-                self.batch_info_var.set(f"Processando imagem {index} de {total}...")
-                self.update_idletasks()
+                status = f"Processando imagem {index} de {total}..."
+                self.batch_info_var.set(status)
+                progress_text.set(status)
+                progress_dialog.update_idletasks()
                 detail = self._classify_batch_image_details(file_path, sens_planta, bias_palha)
                 if detail is None:
                     skipped.append(os.path.basename(file_path))
@@ -1372,15 +1473,19 @@ class ControlsFrame(tk.Frame):
                     details_by_path[os.path.abspath(file_path)] = (
                         result[1], indices, base_map, result[2]
                     )
+                progress_bar["value"] = index
+                progress_dialog.update_idletasks()
 
             self.processed_batch_results = results
             self.processed_batch_details = details_by_path
             self._batch_results_signature = self._current_batch_results_signature()
+            self._update_batch_mean_display()
             self._batch_completed = True
             self._batch_fully_processed = True
             if self.current_image_path:
                 self._restore_processed_batch_image(self.current_image_path)
             self.batch_info_var.set(f"Processamento concluído ({len(results)}/{total})")
+            progress_dialog.destroy()
             if skipped:
                 messagebox.showwarning(
                     "Processar todas",
@@ -1396,40 +1501,57 @@ class ControlsFrame(tk.Frame):
             self.processed_batch_results = []
             self.processed_batch_details = {}
             self._batch_results_signature = None
+            self._update_batch_mean_display()
             self.batch_info_var.set(previous_info)
+            if progress_dialog.winfo_exists():
+                progress_dialog.destroy()
             messagebox.showerror("Processar todas", f"O processamento do lote falhou.\n{exc}")
         finally:
+            if progress_dialog.winfo_exists():
+                progress_dialog.destroy()
             self._sync_directed_controls()
 
     def _export_processing(self, options):
-        folder = filedialog.askdirectory(title="Escolha a pasta para salvar")
-        if not folder:
-            return
+        folder = None
+        if options["save_png"] or options["save_excel"]:
+            folder = filedialog.askdirectory(title="Pasta para imagens e planilha")
+            if not folder:
+                return
+        csv_path = None
+        if options.get("save_csv"):
+            data_folder = filedialog.askdirectory(title="Pasta para os CSVs de análise")
+            if not data_folder:
+                return
+            csv_name = os.path.basename(os.path.normpath(self.batch_folder_path)) + ".csv"
+            csv_path = os.path.join(data_folder, csv_name)
+            if os.path.exists(csv_path) and not messagebox.askyesno(
+                "Salvar Processamento", f"O arquivo {csv_name} já existe. Substituir?"
+            ):
+                return
         try:
             items = self._get_export_items()
             if not items:
                 messagebox.showwarning("Salvar Processamento", "Nenhuma imagem válida para exportar.")
                 return
 
-            output = options["output"]
-            save_png = output in ("png", "both")
-            save_excel = output in ("excel", "both")
-            metrics_rows = []
-            if save_png:
-                if options["layout"] == "compare":
-                    self._save_comparison_a4(items, folder, options)
-                elif options["layout"] in ("individual", "both"):
+            if options["save_png"]:
+                if options["individual"]:
                     self._save_individual_pngs(items, folder, options)
-                if options["layout"] in ("a4", "both"):
+                if options["grouped"]:
                     self._save_grouped_a4(items, folder, options)
-            if save_excel:
+                if options["comparison"]:
+                    self._save_comparison_a4(items, folder, options)
+            if options["save_excel"] or csv_path:
                 metrics_rows = self._build_export_metrics(items, options["ignore_straw"])
-                self._save_export_workbook(metrics_rows, folder)
+                if options["save_excel"]:
+                    self._save_export_workbook(metrics_rows, folder)
+                if csv_path:
+                    self._save_export_csv(metrics_rows, csv_path)
 
             self.save_with_footer_var.set(options["footer"])
             messagebox.showinfo(
                 "Salvar Processamento",
-                f"Exportação concluída: {len(items)} imagem(ns).\nPasta: {folder}"
+                f"Exportação concluída: {len(items)} imagem(ns)."
             )
         except Exception as exc:
             messagebox.showerror("Salvar Processamento", f"Não foi possível concluir a exportação.\n{exc}")
@@ -1616,6 +1738,20 @@ class ControlsFrame(tk.Frame):
                 metrics["palha_%"] = 0.0
             rows.append((name, metrics))
         return rows
+
+    @staticmethod
+    def _save_export_csv(rows, path):
+        with open(path, "w", newline="", encoding="utf-8-sig") as file:
+            writer = csv.writer(file, delimiter=";")
+            writer.writerow(["Imagem", "Planta (%)", "Palhada (%)", "Solo (%)", "Descarte (%)"])
+            for name, metrics in rows:
+                writer.writerow([
+                    name,
+                    metrics.get("planta_%", 0),
+                    metrics.get("palha_%", 0),
+                    metrics.get("solo_%", 0),
+                    metrics.get("descarte_%", 0)
+                ])
 
     @staticmethod
     def _save_export_workbook(rows, folder):
@@ -2070,6 +2206,7 @@ class ControlsFrame(tk.Frame):
 
         # Recalcular mÃ©tricas exibidas (e canvas serÃ¡ atualizado via change_view_mode/update_realtime)
         self.update_metrics_display()
+        self._update_batch_mean_display()
         self.change_view_mode()
 
     def set_view_mode(self, mode: str):

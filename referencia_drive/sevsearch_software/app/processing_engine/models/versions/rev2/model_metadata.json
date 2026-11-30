@@ -1,0 +1,8 @@
+{
+  "model_file": "2510_v1.pt",
+  "task": "segment",
+  "class_name": "leaf",
+  "class_id": 0,
+  "imgsz": 1280,
+  "ultralytics_version": "8.4.189"
+}
