@@ -95,7 +95,7 @@ class ControlsFrame(tk.Frame):
         self.style.configure("Bold.TButton", font=("Segoe UI", 10, "bold"))
         self.style.configure("SectionToggle.TButton", padding=(0, 0))
 
-        # --- Bloco principal: botoes e sliders organizados ---
+        # --- Controles de processamento e arquivos ---
         classification_frame = self._create_section_frame("Classificação de Imagem")
 
         self.btn_process = ttk.Button(
@@ -110,54 +110,81 @@ class ControlsFrame(tk.Frame):
 
         self.btn_process_all = ttk.Button(
             classification_frame,
-            text="Processar todas",
+            text="Processar Lote",
             command=self.process_all_batch_images,
             width=20,
             state="disabled"
         )
         self.btn_process_all.pack(fill="x", pady=(0, 8))
 
+        files_frame = self._create_section_frame("Imagens e resultados")
         self.btn_load_image = ttk.Button(
-            classification_frame,
+            files_frame,
             text="Carregar Imagem",
             command=self.upload_image,
             width=20
         )
         self.btn_load_image.pack(fill="x", pady=3)
         self.btn_load_batch = ttk.Button(
-            classification_frame,
+            files_frame,
             text="Carregar Lote",
             command=self._on_load_batch_button,
             width=20
         )
         self.btn_load_batch.pack(fill="x", pady=3)
         self.btn_save_processing = ttk.Button(
-            classification_frame,
+            files_frame,
             text="Salvar Processamento",
             command=self.open_export_options,
             width=20
         )
         self.btn_save_processing.pack(fill="x", pady=3)
-        batch_navigation_frame = ttk.Frame(classification_frame)
+        batch_navigation_frame = ttk.Frame(files_frame)
         batch_navigation_frame.pack(fill="x", pady=(6, 3))
+        batch_navigation_frame.columnconfigure(0, weight=1, uniform="batch_navigation")
+        batch_navigation_frame.columnconfigure(1, weight=1, uniform="batch_navigation")
         self.btn_prev_batch = ttk.Button(
             batch_navigation_frame,
-            text="Imagem Anterior",
+            text="Anterior",
             command=self.load_previous_batch_image,
             width=20,
             state="disabled"
         )
-        self.btn_prev_batch.pack(side="left", fill="x", expand=True, padx=(0, 4))
+        self.btn_prev_batch.grid(row=0, column=0, sticky="ew", padx=(0, 4))
         self.btn_next_batch = ttk.Button(
             batch_navigation_frame,
-            text="Próxima Imagem",
+            text="Próxima",
             command=self.load_next_batch_image,
             width=20,
             state="disabled"
         )
-        self.btn_next_batch.pack(side="left", fill="x", expand=True, padx=(4, 0))
+        self.btn_next_batch.grid(row=0, column=1, sticky="ew", padx=(4, 0))
 
-        directed_frame = self._create_section_frame("Classificação Direcionada")
+        metrics_frame = self._create_section_frame("Percentuais")
+        self.metric_vars = {
+            "planta": tk.StringVar(value="0%"),
+            "palha": tk.StringVar(value="0%"),
+            "solo": tk.StringVar(value="0%"),
+            "descarte": tk.StringVar(value="0%")
+        }
+        self.planta_row = self._create_metric_row(metrics_frame, "Planta", "#2f9e44", self.metric_vars["planta"])
+        self.palha_row = self._create_metric_row(metrics_frame, "Palha", "#c9a227", self.metric_vars["palha"])
+        self.solo_row = self._create_metric_row(metrics_frame, "Solo", "#8a5a44", self.metric_vars["solo"])
+        self.descarte_row = self._create_metric_row(
+            metrics_frame,
+            "Descarte",
+            "#b02a37",
+            self.metric_vars["descarte"]
+        )
+        self.descarte_row.pack_forget()
+        self._update_palha_metric_visibility()
+        self.view_mode = tk.StringVar(value="Overlay")
+
+        directed_frame = self._create_section_frame(
+            "Calibração das classes",
+            collapsible=True,
+            start_collapsed=True
+        )
 
         ttk.Label(
             directed_frame,
@@ -226,14 +253,13 @@ class ControlsFrame(tk.Frame):
         self.slider_palha.pack(fill="x")
 
         cleanup_row = ttk.Frame(directed_frame)
-        cleanup_row.pack(fill="x", pady=(8, 0))
         ttk.Label(cleanup_row, text="Limpeza do mapa").pack(side="left")
         ttk.Label(cleanup_row, textvariable=self.cleanup_adjustment_var).pack(side="right")
         self.slider_limpeza = ttk.Scale(
             directed_frame, from_=1, to=3, value=1, orient="horizontal",
             command=self._on_cleanup_change
         )
-        self.slider_limpeza.pack(fill="x")
+        # Controle temporariamente oculto; o valor continua disponível ao processamento.
 
         profile_buttons = ttk.Frame(directed_frame)
         profile_buttons.pack(fill="x", pady=(10, 0))
@@ -249,26 +275,6 @@ class ControlsFrame(tk.Frame):
             wraplength=260,
             justify="left"
         ).pack(fill="x", pady=(4, 0))
-
-        metrics_frame = self._create_section_frame("Percentuais")
-        self.metric_vars = {
-            "planta": tk.StringVar(value="0%"),
-            "palha": tk.StringVar(value="0%"),
-            "solo": tk.StringVar(value="0%"),
-            "descarte": tk.StringVar(value="0%")
-        }
-        self.planta_row = self._create_metric_row(metrics_frame, "Planta", "#2f9e44", self.metric_vars["planta"])
-        self.palha_row = self._create_metric_row(metrics_frame, "Palha", "#c9a227", self.metric_vars["palha"])
-        self.solo_row = self._create_metric_row(metrics_frame, "Solo", "#8a5a44", self.metric_vars["solo"])
-        self.descarte_row = self._create_metric_row(
-            metrics_frame,
-            "Descarte",
-            "#b02a37",
-            self.metric_vars["descarte"]
-        )
-        self.descarte_row.pack_forget()
-        self._update_palha_metric_visibility()
-        self.view_mode = tk.StringVar(value="Overlay")
 
         invert_frame = self._create_section_frame("Inversão de Classificação")
         self.invert_class_var = tk.BooleanVar(value=False)
@@ -556,7 +562,7 @@ class ControlsFrame(tk.Frame):
     def _save_calibration_profile(self):
         if not self.directed_engine.is_ready():
             messagebox.showwarning(
-                "Classificação Direcionada",
+                "Calibração das classes",
                 "Selecione áreas de palhada e solo antes de salvar a calibração."
             )
             return
@@ -580,7 +586,7 @@ class ControlsFrame(tk.Frame):
             with open(file_path, "w", encoding="utf-8") as fp:
                 json.dump(payload, fp, indent=2, ensure_ascii=False)
         except OSError as exc:
-            messagebox.showerror("Classificação Direcionada", f"Não foi possível salvar a calibração.\n{exc}")
+            messagebox.showerror("Calibração das classes", f"Não foi possível salvar a calibração.\n{exc}")
             return
         self.profile_status_var.set(f"Calibração salva em {os.path.basename(file_path)}.")
 
@@ -595,11 +601,11 @@ class ControlsFrame(tk.Frame):
             with open(file_path, "r", encoding="utf-8") as fp:
                 payload = json.load(fp)
         except (OSError, json.JSONDecodeError) as exc:
-            messagebox.showerror("Classificação Direcionada", f"Não foi possível ler a calibração.\n{exc}")
+            messagebox.showerror("Calibração das classes", f"Não foi possível ler a calibração.\n{exc}")
             return
         if not isinstance(payload, dict) or payload.get("kind") != "easyiop.directed" or payload.get("version") != 2:
             messagebox.showwarning(
-                "Classificação Direcionada",
+                "Calibração das classes",
                 "Este arquivo não contém uma calibração direcionada completa."
             )
             return
@@ -609,7 +615,7 @@ class ControlsFrame(tk.Frame):
                 raise ValueError("Ajustes finos ausentes ou inválidos")
             self.directed_engine.load_profile(payload.get("calibracao"))
         except (TypeError, ValueError, np.linalg.LinAlgError) as exc:
-            messagebox.showerror("Classificação Direcionada", f"Calibração inválida.\n{exc}")
+            messagebox.showerror("Calibração das classes", f"Calibração inválida.\n{exc}")
             return
         self.directed_counts = {
             target: self.directed_engine.sample_count(target)
