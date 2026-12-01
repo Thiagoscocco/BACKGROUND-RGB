@@ -3,6 +3,8 @@ import re
 import json
 import csv
 import tempfile
+import queue
+import threading
 import tkinter as tk
 from tkinter import filedialog
 from tkinter import ttk
@@ -65,6 +67,9 @@ class ControlsFrame(tk.Frame):
         self.batch_folder_var = tk.StringVar(value="Nenhuma pasta selecionada")
         self.batch_info_var = tk.StringVar(value="Nenhuma pasta selecionada")
         self.batch_images = []
+        self.batch_display_names = {}
+        self.drive_parcels = []
+        self.active_drive_parcel_index = None
         self.processed_batch_results = []
         self.processed_batch_details = {}
         self._batch_results_signature = None
@@ -133,6 +138,24 @@ class ControlsFrame(tk.Frame):
             width=20
         )
         self.btn_load_batch.pack(fill="x", pady=3)
+        self.btn_load_drive_batch = ttk.Button(
+            files_frame,
+            text="Carregar do Google Drive",
+            command=self._on_load_drive_batch_button,
+            width=20
+        )
+        self.btn_load_drive_batch.pack(fill="x", pady=3)
+        self.drive_parcel_frame = ttk.Frame(files_frame)
+        ttk.Label(self.drive_parcel_frame, text="Parcela selecionada no Drive").pack(anchor="w")
+        self.drive_parcel_var = tk.StringVar(value="")
+        self.drive_parcel_combo = ttk.Combobox(
+            self.drive_parcel_frame,
+            textvariable=self.drive_parcel_var,
+            state="readonly"
+        )
+        self.drive_parcel_combo.pack(fill="x", pady=(2, 0))
+        self.drive_parcel_combo.bind("<<ComboboxSelected>>", self._on_drive_parcel_selected)
+        self.drive_parcel_frame.pack_forget()
         self.btn_save_processing = ttk.Button(
             files_frame,
             text="Salvar Processamento",
@@ -805,12 +828,19 @@ class ControlsFrame(tk.Frame):
             entries = []
         if not entries:
             return False
-        self.batch_images = entries
+        display_names = {path: os.path.basename(path) for path in entries}
+        return self._set_batch_images(entries, display_names)
+
+    def _set_batch_images(self, entries, display_names=None):
+        self.batch_images = list(entries)
+        self.batch_display_names = display_names or {
+            path: os.path.basename(path) for path in entries
+        }
         self.processed_batch_results = []
         self.processed_batch_details = {}
         self._batch_results_signature = None
         self._batch_fully_processed = False
-        self.batch_calibration_selections.clear()
+        self.batch_calibration_selections = {}
         self.batch_index = -1
         self.batch_next_index = 0
         self._batch_completed = False
@@ -874,8 +904,160 @@ class ControlsFrame(tk.Frame):
         folder = self._choose_batch_directory()
         if not folder:
             return
+        self._clear_drive_parcel_queue()
         self.batch_mode_var.set(True)
         self.load_next_batch_image()
+
+    def _clear_drive_parcel_queue(self):
+        self.drive_parcels = []
+        self.active_drive_parcel_index = None
+        self.drive_parcel_combo.configure(values=())
+        self.drive_parcel_var.set("")
+        self.drive_parcel_frame.pack_forget()
+
+    def _on_load_drive_batch_button(self):
+        try:
+            from drive_source import DriveParcelPicker, DriveSourceClient
+
+            drive = DriveSourceClient()
+        except Exception as exc:
+            messagebox.showerror("Google Drive", str(exc), parent=self.winfo_toplevel())
+            return
+
+        picker = DriveParcelPicker(self.winfo_toplevel(), drive)
+        if not picker.window.winfo_exists():
+            return
+        self.winfo_toplevel().wait_window(picker.window)
+        if not picker.selected_parcels:
+            return
+        self._download_drive_parcels(drive, picker.selected_parcels)
+
+    def _download_drive_parcels(self, drive, parcels):
+        parent = self.winfo_toplevel()
+        total = sum(len(parcel["images"]) for parcel in parcels)
+        dialog = tk.Toplevel(parent)
+        dialog.title("Baixando imagens do Drive")
+        dialog.transient(parent)
+        dialog.resizable(False, False)
+        dialog.grab_set()
+        dialog.protocol("WM_DELETE_WINDOW", lambda: None)
+        body = ttk.Frame(dialog, padding=16)
+        body.pack(fill="both", expand=True)
+        status_var = tk.StringVar(value=f"Preparando {total} imagem(ns)…")
+        ttk.Label(body, textvariable=status_var).pack(anchor="w", pady=(0, 8))
+        progress = ttk.Progressbar(body, mode="determinate", maximum=max(total, 1), length=360)
+        progress.pack(fill="x")
+        dialog.update_idletasks()
+        dialog.geometry(
+            f"+{parent.winfo_rootx() + (parent.winfo_width() - dialog.winfo_width()) // 2}"
+            f"+{parent.winfo_rooty() + (parent.winfo_height() - dialog.winfo_height()) // 2}"
+        )
+        events = queue.Queue()
+
+        def download():
+            try:
+                download_client = drive.fork()
+                for parcel in parcels:
+                    paths = []
+                    names = {}
+                    for image in parcel["images"]:
+                        path = str(download_client.download_image(image))
+                        paths.append(path)
+                        names[path] = image["name"]
+                        events.put(("progress", image["name"]))
+                    parcel["batch_images"] = paths
+                    parcel["display_names"] = names
+                events.put(("done", parcels))
+            except Exception as exc:
+                events.put(("error", str(exc)))
+
+        threading.Thread(target=download, daemon=True).start()
+
+        def poll_download():
+            try:
+                while True:
+                    event = events.get_nowait()
+                    if event[0] == "progress":
+                        progress.step(1)
+                        status_var.set(
+                            f"Baixando {event[1]}… ({int(progress.cget('value'))}/{total})"
+                        )
+                    elif event[0] == "done":
+                        dialog.grab_release()
+                        dialog.destroy()
+                        self._display_drive_parcel_queue(event[1])
+                        return
+                    elif event[0] == "error":
+                        dialog.grab_release()
+                        dialog.destroy()
+                        messagebox.showerror("Google Drive", event[1], parent=parent)
+                        return
+            except queue.Empty:
+                pass
+            if dialog.winfo_exists():
+                parent.after(100, poll_download)
+
+        parent.after(100, poll_download)
+
+    def _display_drive_parcel_queue(self, parcels):
+        self._clear_drive_parcel_queue()
+        self.drive_parcels = parcels
+        labels = [" / ".join(parcel["path"][-3:]) for parcel in parcels]
+        self.drive_parcel_combo.configure(values=labels)
+        self.drive_parcel_frame.pack(fill="x", pady=(6, 3))
+        self._activate_drive_parcel(0)
+
+    def _save_active_drive_parcel_state(self):
+        if self.active_drive_parcel_index is None:
+            return
+        self._capture_current_batch_selections()
+        self.drive_parcels[self.active_drive_parcel_index]["state"] = {
+            "processed_batch_results": self.processed_batch_results,
+            "processed_batch_details": self.processed_batch_details,
+            "results_signature": self._batch_results_signature,
+            "batch_index": self.batch_index,
+            "batch_next_index": self.batch_next_index,
+            "batch_completed": self._batch_completed,
+            "batch_fully_processed": self._batch_fully_processed,
+            "calibration_selections": self.batch_calibration_selections,
+        }
+
+    def _activate_drive_parcel(self, index):
+        if not 0 <= index < len(self.drive_parcels):
+            return
+        if index == self.active_drive_parcel_index:
+            return
+        self._save_active_drive_parcel_state()
+        parcel = self.drive_parcels[index]
+        state = parcel.get("state") or {}
+        self.active_drive_parcel_index = index
+        self.drive_parcel_combo.current(index)
+        self.drive_parcel_var.set(" / ".join(parcel["path"][-3:]))
+        self.batch_folder_path = parcel["export_name"]
+        self.batch_folder_var.set(" / ".join(parcel["path"]))
+        self._set_batch_images(parcel["batch_images"], parcel["display_names"])
+        self.processed_batch_results = state.get("processed_batch_results", [])
+        self.processed_batch_details = state.get("processed_batch_details", {})
+        self._batch_results_signature = state.get("results_signature")
+        self._batch_completed = state.get("batch_completed", False)
+        self._batch_fully_processed = state.get("batch_fully_processed", False)
+        self.batch_calibration_selections = state.get("calibration_selections", {})
+        self.batch_mode_var.set(True)
+        self.batch_index = -1
+        selected_image = state.get("batch_index", -1)
+        if selected_image < 0 or selected_image >= len(self.batch_images):
+            selected_image = 0
+        self.batch_next_index = selected_image
+        if self.batch_images:
+            if not self._load_batch_image_at_index(selected_image):
+                self.load_next_batch_image()
+        self._update_batch_controls_state()
+        self._update_batch_mean_display()
+
+    def _on_drive_parcel_selected(self, _event=None):
+        index = self.drive_parcel_combo.current()
+        if index >= 0:
+            self._activate_drive_parcel(index)
 
     def _deactivate_batch_mode(self):
         self._capture_current_batch_selections()
@@ -1003,7 +1185,7 @@ class ControlsFrame(tk.Frame):
         if cache_is_current:
             self.processed_batch_results = [
                 item for item in self.processed_batch_results
-                if item[0] != os.path.basename(file_path)
+                if item[0] != self.batch_display_names.get(file_path, os.path.basename(file_path))
             ]
             self._batch_results_signature = self._current_batch_results_signature()
         else:
@@ -1049,6 +1231,7 @@ class ControlsFrame(tk.Frame):
     def upload_image(self):
         if self.batch_mode_var.get():
             self._deactivate_batch_mode()
+        self._clear_drive_parcel_queue()
         file_path = filedialog.askopenfilename(filetypes=SUPPORTED_IMAGE_FILETYPES)
         if not file_path:
             return
@@ -1080,7 +1263,9 @@ class ControlsFrame(tk.Frame):
         img = self._ensure_horizontal_orientation(img)
 
         if self.image_name_callback:
-            self.image_name_callback(os.path.basename(file_path))
+            self.image_name_callback(
+                self.batch_display_names.get(file_path, os.path.basename(file_path))
+            )
 
         self.img_original = img
         self.current_image_path = file_path
@@ -1400,7 +1585,10 @@ class ControlsFrame(tk.Frame):
             limpeza=self.slider_limpeza.get()
         )
         seg_map = self.directed_engine.apply(img, base_map, bias_palha=bias_palha)
-        item = (os.path.basename(file_path), img, seg_map, None)
+        item = (
+            self.batch_display_names.get(file_path, os.path.basename(file_path)),
+            img, seg_map, None,
+        )
         return item, indices, base_map
 
     def _restore_processed_batch_image(self, file_path):
@@ -1512,17 +1700,24 @@ class ControlsFrame(tk.Frame):
             self._sync_directed_controls()
 
     def _export_processing(self, options):
+        is_batch = bool(self.batch_mode_var.get() and self.batch_images)
+        batch_name = os.path.basename(os.path.normpath(self.batch_folder_path)) if is_batch else ""
+        processed_folder_name = f"{batch_name or 'lote'}_processado" if is_batch else ""
         folder = None
         if options["save_png"] or options["save_excel"]:
             folder = filedialog.askdirectory(title="Pasta para imagens e planilha")
             if not folder:
                 return
+            if is_batch:
+                folder = os.path.join(folder, processed_folder_name)
         csv_path = None
         if options.get("save_csv"):
             data_folder = filedialog.askdirectory(title="Pasta para os CSVs de análise")
             if not data_folder:
                 return
-            csv_name = os.path.basename(os.path.normpath(self.batch_folder_path)) + ".csv"
+            if is_batch:
+                data_folder = os.path.join(data_folder, processed_folder_name)
+            csv_name = (batch_name or os.path.basename(os.path.normpath(self.batch_folder_path))) + ".csv"
             csv_path = os.path.join(data_folder, csv_name)
             if os.path.exists(csv_path) and not messagebox.askyesno(
                 "Salvar Processamento", f"O arquivo {csv_name} já existe. Substituir?"
@@ -1533,6 +1728,10 @@ class ControlsFrame(tk.Frame):
             if not items:
                 messagebox.showwarning("Salvar Processamento", "Nenhuma imagem válida para exportar.")
                 return
+
+            for output_folder in (folder, os.path.dirname(csv_path) if csv_path else None):
+                if output_folder:
+                    os.makedirs(output_folder, exist_ok=True)
 
             if options["save_png"]:
                 if options["individual"]:

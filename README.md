@@ -30,7 +30,7 @@ python main.py
 
 ## Fluxo de uso
 
-1. Carregue uma imagem JPG, JPEG ou PNG, ou selecione uma pasta para processamento em lote.
+1. Carregue uma imagem JPG, JPEG ou PNG, selecione uma pasta para processamento em lote ou use **Carregar do Google Drive**.
 2. Selecione áreas de palhada e solo para calibrar a classificação. A calibração pode ser salva e carregada em arquivos `.iop.json`.
 3. Faça o recorte antes da classificação, se necessário. Use **Processar** ou **Processar Lote**, ajuste a sensibilidade e marque áreas para descarte conforme necessário.
 4. Em **Salvar Processamento**, escolha imagens PNG, planilha Excel `.xlsx` e/ou dados CSV. Para lotes, as opções de imagens individuais, agrupadas e comparativas podem ser combinadas.
@@ -39,6 +39,12 @@ python main.py
 
 A análise atual reúne dados de uma coleta no mesmo dia; comparações temporais ainda não fazem parte desse fluxo. A planilha e o CSV são gerados por **Salvar Processamento**. Os percentuais de planta, palhada e solo desconsideram os pixels marcados para descarte.
 
+### Google Drive
+
+O botão **Carregar do Google Drive** reutiliza o token criado pelo SevSearch em `referencia_drive/sevsearch_software/data/google_token.json`. Abra o SevSearch e conecte a conta uma vez antes de usar esse recurso no BackgroundRGB. O seletor navega por experimento, leitura e bloco; dentro de um bloco, permite marcar várias parcelas. Cada parcela fica como um lote independente, selecionável no controle exibido após o carregamento. Pastas de parcelas com nomes repetidos dentro do mesmo bloco são exibidas uma única vez.
+
+As imagens são baixadas para `data/drive_cache/` e processadas localmente pelo fluxo de lote existente. O BackgroundRGB não altera arquivos no Drive. Ao salvar CSV, o nome identifica a leitura, o bloco e a parcela selecionada.
+
 ## Estrutura
 
 - `main.py`: ponto de entrada.
@@ -46,6 +52,7 @@ A análise atual reúne dados de uma coleta no mesmo dia; comparações temporai
 - `processing/`: índices de cor, segmentação e ajustes.
 - `directed_classification/`: calibração e classificação dirigida.
 - `analysis/`: leitura dos arquivos CSV e XLSX, resumo estatístico e gráficos.
+- `drive_source.py`: acesso de leitura ao Google Drive e seleção de parcelas.
 - `utils/`: métricas e conversões de cor.
 - `assets/`: `logo_thiago.png` para o canvas e o rodapé; `logo_thiago.ico` para os ícones da janela, do executável e do instalador.
 - `installer/`: especificação do PyInstaller e instalador Windows.

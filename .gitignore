@@ -4,9 +4,17 @@
 venv/
 .env
 .env.*
+**/google_token.json
+**/token.json
+**/credentials.json
+**/client_secret_*.json
+**/credentials/
+*.pem
+*.key
 .agents/
 .aws/
 .codex/
+/data/
 
 # Python e ferramentas de desenvolvimento
 __pycache__/
