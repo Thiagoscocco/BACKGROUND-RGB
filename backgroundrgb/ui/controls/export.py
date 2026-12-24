@@ -2,15 +2,45 @@ import os
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
-from backgroundrgb.core.metrics import build_metrics_rows
+from backgroundrgb.core.metrics import (
+    build_metrics_rows, invert_metrics, merge_straw_into_soil,
+)
 from backgroundrgb.export.a4_sheets import save_comparison_a4, save_grouped_a4
 from backgroundrgb.export.files import unique_export_path
 from backgroundrgb.export.result_image import render_result_image, save_result_image
 from backgroundrgb.export.tables import save_results_csv, save_results_workbook
+from backgroundrgb.ui.window_utils import center_on_screen
 
 
 
 class ExportMixin:
+    def _open_export_progress(self, total):
+        dialog = tk.Toplevel(self)
+        dialog.title("Salvando processamento")
+        dialog.transient(self.winfo_toplevel())
+        dialog.resizable(False, False)
+        dialog.protocol("WM_DELETE_WINDOW", lambda: None)
+        body = ttk.Frame(dialog, padding=20)
+        body.pack(fill="both", expand=True)
+        text_var = tk.StringVar(value="Preparando exportação...")
+        ttk.Label(body, textvariable=text_var).pack(anchor="w", pady=(0, 10))
+        bar = ttk.Progressbar(body, mode="determinate", maximum=max(total, 1), length=340)
+        bar.pack(fill="x")
+        center_on_screen(dialog)
+        dialog.lift()
+        dialog.update_idletasks()
+        return {"dialog": dialog, "text": text_var, "bar": bar, "done": 0, "total": max(total, 1)}
+
+    @staticmethod
+    def _export_progress_update(progress, label, completed=False):
+        if progress is None:
+            return
+        progress["text"].set(label)
+        if completed:
+            progress["done"] += 1
+            progress["bar"]["value"] = min(progress["done"], progress["total"])
+        progress["dialog"].update_idletasks()
+
     # ------------------------------------------------------------------
     # Aba Exportar (opções usadas pelo botão Salvar)
     # ------------------------------------------------------------------
@@ -155,22 +185,41 @@ class ExportMixin:
         if options is not None:
             self._export_processing(options)
 
-    def _get_export_items(self):
+    def _iter_export_items(self, progress=None, phase="Salvando imagem"):
         if self.batch_mode_var.get() and self.batch_images:
-            signature = self._current_batch_results_signature()
-            if signature == self._batch_results_signature and self.processed_batch_results:
-                return self.processed_batch_results
-            items = []
             sens_planta, bias_palha = self._current_slider_values()
-            for file_path in self.batch_images:
+            total = len(self.batch_images)
+            for index, file_path in enumerate(self.batch_images, start=1):
+                self._export_progress_update(progress, f"{phase} {index} de {total}...")
                 result = self._classify_batch_image(file_path, sens_planta, bias_palha)
                 if result is not None:
-                    items.append(result)
-            return items
+                    yield result
+                else:
+                    self._export_progress_update(progress, f"{phase} {index} de {total}: imagem ignorada", completed=True)
+            return
         if self.img_original is None or self.seg_map is None:
-            return []
+            return
         discard_mask = self.canvas_view.discard_mask
-        return [(os.path.basename(self.current_image_path or "imagem"), self.img_original.copy(), self.seg_map.copy(), discard_mask)]
+        yield (os.path.basename(self.current_image_path or "imagem"), self.img_original, self.seg_map, discard_mask)
+
+    def _get_export_metrics_rows(self, ignore_straw, progress=None):
+        signature = self._current_batch_results_signature() if self.batch_mode_var.get() else None
+        if self.batch_mode_var.get() and signature == self._batch_results_signature and self.processed_batch_results:
+            rows = [(name, dict(metrics)) for _path, name, metrics in self.processed_batch_results]
+            if self.invert_class_var.get():
+                rows = [(name, invert_metrics(metrics)) for name, metrics in rows]
+            if ignore_straw:
+                rows = [(name, merge_straw_into_soil(metrics)) for name, metrics in rows]
+            return rows
+        rows = []
+        for index, (name, _img, seg_map, discard_mask) in enumerate(
+            self._iter_export_items(progress, "Calculando métricas da imagem"), start=1
+        ):
+            item = (name, _img, seg_map, discard_mask)
+            rows.extend(build_metrics_rows([item], self.invert_class_var.get(), ignore_straw))
+            total = len(self.batch_images) if self.batch_mode_var.get() else 1
+            self._export_progress_update(progress, f"Calculando métricas: imagem {index} de {total}...", completed=True)
+        return rows
 
     def _export_processing(self, options):
         local = options["save_png"] or options["save_excel"] or options.get("save_csv")
@@ -213,8 +262,28 @@ class ExportMixin:
             ):
                 return
         try:
-            items = self._get_export_items()
-            if not items:
+            is_batch = bool(self.batch_mode_var.get() and self.batch_images)
+            cached = (
+                is_batch
+                and self._batch_results_signature == self._current_batch_results_signature()
+                and bool(self.processed_batch_results)
+            )
+            image_count = len(self.batch_images) if is_batch else 1
+            png_runs = int(bool(options["save_png"] and options["individual"]))
+            png_runs += int(bool(options["save_png"] and options["grouped"]))
+            png_runs += int(bool(options["save_png"] and options["comparison"]))
+            metrics_run = int(bool(options["save_excel"] or csv_path) and not cached)
+            table_runs = int(bool(options["save_excel"])) + int(bool(csv_path))
+            progress = self._open_export_progress(image_count * (png_runs + metrics_run) + table_runs)
+            metrics_rows = self._get_export_metrics_rows(options["ignore_straw"], progress) if (options["save_excel"] or csv_path) else None
+            if is_batch:
+                item_count = (
+                    len(metrics_rows) if metrics_rows is not None
+                    else sum(1 for file_path in self.batch_images if os.path.exists(file_path))
+                )
+            else:
+                item_count = int(self.img_original is not None and self.seg_map is not None)
+            if item_count == 0:
                 messagebox.showwarning("Salvar Processamento", "Nenhuma imagem válida para exportar.")
                 return
 
@@ -224,24 +293,28 @@ class ExportMixin:
 
             if options["save_png"]:
                 if options["individual"]:
-                    self._save_individual_pngs(items, folder, options)
+                    self._save_individual_pngs(self._iter_export_items(progress, "Salvando imagem"), folder, options, progress)
                 if options["grouped"]:
-                    self._save_grouped_a4(items, folder, options)
+                    self._save_grouped_a4(self._iter_export_items(progress, "Montando folha A4"), folder, options, progress)
                 if options["comparison"]:
-                    self._save_comparison_a4(items, folder, options)
+                    self._save_comparison_a4(self._iter_export_items(progress, "Montando comparativo"), folder, options, progress)
             if options["save_excel"] or csv_path:
-                metrics_rows = self._build_export_metrics(items, options["ignore_straw"])
                 if options["save_excel"]:
                     self._save_export_workbook(metrics_rows, folder)
+                    self._export_progress_update(progress, "Salvando planilha Excel...", completed=True)
                 if csv_path:
                     self._save_export_csv(metrics_rows, csv_path)
+                    self._export_progress_update(progress, "Salvando arquivo CSV...", completed=True)
 
             messagebox.showinfo(
                 "Salvar Processamento",
-                f"Exportação concluída: {len(items)} imagem(ns)."
+                f"Exportação concluída: {item_count} imagem(ns)."
             )
         except Exception as exc:
             messagebox.showerror("Salvar Processamento", f"Não foi possível concluir a exportação.\n{exc}")
+        finally:
+            if "progress" in locals() and progress["dialog"].winfo_exists():
+                progress["dialog"].destroy()
 
     # ------------------------------------------------------------------
     # Banco de dados no Drive
@@ -288,11 +361,10 @@ class ExportMixin:
                 ):
                     return None
 
-            items = self._get_export_items()
-            if not items:
+            rows = self._get_export_metrics_rows(options["ignore_straw"])
+            if not rows:
                 messagebox.showwarning(title, "Nenhuma imagem válida para salvar.")
                 return None
-            rows = build_metrics_rows(items, self.invert_class_var.get(), options["ignore_straw"])
             mark_pending_upload()
             results_db.save_processamento(
                 key,
@@ -335,25 +407,28 @@ class ExportMixin:
             with_footer=options["footer"]
         )
 
-    def _save_individual_pngs(self, items, folder, options):
+    def _save_individual_pngs(self, items, folder, options, progress=None):
         for index, (name, img, seg_map, discard_mask) in enumerate(items, start=1):
             stem = os.path.splitext(name)[0] or f"imagem_{index:03d}"
             destination = unique_export_path(folder, f"{stem}_processada.png")
             save_result_image(destination, self._render_export_image(img, seg_map, discard_mask, options))
+            self._export_progress_update(progress, f"Salvando imagem {index}...", completed=True)
 
-    def _save_grouped_a4(self, items, folder, options):
+    def _save_grouped_a4(self, items, folder, options, progress=None):
         save_grouped_a4(
             items,
             folder,
-            lambda img, seg_map, discard_mask: self._render_export_image(img, seg_map, discard_mask, options)
+            lambda img, seg_map, discard_mask: self._render_export_image(img, seg_map, discard_mask, options),
+            on_item_done=lambda index: self._export_progress_update(progress, f"Montando folha A4: imagem {index}...", completed=True),
         )
 
-    def _save_comparison_a4(self, items, folder, options):
+    def _save_comparison_a4(self, items, folder, options, progress=None):
         save_comparison_a4(
             items,
             folder,
             invert=self.invert_class_var.get(),
-            ignore_straw=options["ignore_straw"]
+            ignore_straw=options["ignore_straw"],
+            on_item_done=lambda index: self._export_progress_update(progress, f"Montando comparativo: imagem {index}...", completed=True),
         )
 
     def _build_export_metrics(self, items, ignore_straw):

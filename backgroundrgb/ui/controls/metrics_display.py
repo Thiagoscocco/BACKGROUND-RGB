@@ -39,8 +39,8 @@ class MetricsDisplayMixin:
                 value.set("0%")
             return
         totals = {"planta_%": 0.0, "palha_%": 0.0, "solo_%": 0.0}
-        for _name, _img, seg_map, _discard_mask in self.processed_batch_results:
-            metrics = self._displayed_metrics(calculate_percentages(seg_map))
+        for _path, _name, cached_metrics in self.processed_batch_results:
+            metrics = self._displayed_metrics(cached_metrics)
             for key in totals:
                 totals[key] += float(metrics.get(key, 0))
         count = len(self.processed_batch_results)

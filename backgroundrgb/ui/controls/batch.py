@@ -4,6 +4,7 @@ import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
 from backgroundrgb.core.indices import compute_all_indices
+from backgroundrgb.core.metrics import calculate_percentages
 from backgroundrgb.core.segmentation import adjust_segmentation
 from backgroundrgb.storage.images import list_images, read_image
 from backgroundrgb.ui.window_utils import center_on_screen
@@ -43,6 +44,8 @@ class BatchMixin:
         self.batch_display_names = display_names or {
             path: os.path.basename(path) for path in entries
         }
+        # Cache compacto: (caminho, nome, métricas). Nunca guardar arrays de
+        # imagem/índices/mapas para todas as imagens do lote.
         self.processed_batch_results = []
         self.processed_batch_details = {}
         self._batch_results_signature = None
@@ -209,10 +212,7 @@ class BatchMixin:
         self.batch_calibration_selections.pop(file_path, None)
         self.processed_batch_details.pop(os.path.abspath(file_path), None)
         if cache_is_current:
-            self.processed_batch_results = [
-                item for item in self.processed_batch_results
-                if item[0] != self.batch_display_names.get(file_path, os.path.basename(file_path))
-            ]
+            self.processed_batch_results = [item for item in self.processed_batch_results if item[0] != os.path.abspath(file_path)]
             self._batch_results_signature = self._current_batch_results_signature()
         else:
             self.processed_batch_results = []
@@ -283,14 +283,19 @@ class BatchMixin:
     def _restore_processed_batch_image(self, file_path):
         if self._batch_results_signature != self._current_batch_results_signature():
             return False
-        details = self.processed_batch_details.get(os.path.abspath(file_path))
-        if details is None:
+        if os.path.abspath(file_path) not in self.processed_batch_details:
             return False
-        img, indices, base_map, seg_map = details
-        self.img_original = img.copy()
+        # Reconstruir somente a imagem atualmente aberta. O resultado do lote
+        # guarda percentuais compactos, não arrays grandes por imagem.
+        sens_planta, bias_palha = self._current_slider_values()
+        detail = self._classify_batch_image_details(file_path, sens_planta, bias_palha)
+        if detail is None:
+            return False
+        (name, img, seg_map, _discard), indices, base_map = detail
+        self.img_original = img
         self.indices = indices
-        self.base_seg_map = base_map.copy()
-        self.seg_map = seg_map.copy()
+        self.base_seg_map = base_map
+        self.seg_map = seg_map
         self.change_view_mode()
         self.update_metrics_display()
         return True
@@ -341,11 +346,14 @@ class BatchMixin:
                 if detail is None:
                     skipped.append(os.path.basename(file_path))
                 else:
-                    result, indices, base_map = detail
-                    results.append(result)
-                    details_by_path[os.path.abspath(file_path)] = (
-                        result[1], indices, base_map, result[2]
-                    )
+                    result, _indices, _base_map = detail
+                    metrics = calculate_percentages(result[2])
+                    absolute_path = os.path.abspath(file_path)
+                    results.append((absolute_path, result[0], metrics))
+                    details_by_path[absolute_path] = metrics
+                    # Permitir que NumPy/OpenCV liberem os arrays antes da
+                    # próxima imagem do lote.
+                    del detail, result, _indices, _base_map
                 progress_bar["value"] = index
                 progress_dialog.update_idletasks()
 

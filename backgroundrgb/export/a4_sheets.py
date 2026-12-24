@@ -1,4 +1,5 @@
 import os
+from itertools import chain, islice
 
 import cv2
 from PIL import Image, ImageDraw, ImageFont
@@ -40,7 +41,8 @@ def _save_page(page, folder, name):
     page.save(unique_export_path(folder, name), dpi=(300, 300))
 
 
-def save_grouped_a4(items, folder, render):
+def save_grouped_a4(items, folder, render, on_item_done=None):
+    items = iter(items)
     page_w, page_h = A4_PORTRAIT_300DPI
     gap = 20
     columns = 2
@@ -49,20 +51,31 @@ def save_grouped_a4(items, folder, render):
     label_h = 48
     label_font = load_export_font(30)
 
-    for page_number, start in enumerate(range(0, len(items), 10), start=1):
+    page_number = 0
+    item_number = 0
+    while True:
+        first_item = next(items, None)
+        if first_item is None:
+            break
+        page_number += 1
         page = Image.new("RGB", A4_PORTRAIT_300DPI, "white")
         draw = ImageDraw.Draw(page)
-        for offset, (name, img, seg_map, discard_mask) in enumerate(items[start:start + 10]):
+        for offset, item in enumerate(chain((first_item,), islice(items, 9))):
+            name, img, seg_map, discard_mask = item
             x = PAGE_MARGIN + (offset % columns) * (cell_w + gap)
             y = PAGE_MARGIN + (offset // columns) * (cell_h + gap)
             rgb = cv2.cvtColor(render(img, seg_map, discard_mask), cv2.COLOR_BGR2RGB)
             _paste_centered(page, rgb, x, y, cell_w, cell_h - label_h)
+            item_number += 1
+            if on_item_done is not None:
+                on_item_done(item_number)
             label = _fit_text(draw, os.path.basename(name), label_font, cell_w - 12)
             draw.text((x + 4, y + cell_h - label_h + 8), label, fill="black", font=label_font)
         _save_page(page, folder, f"processamento_A4_{page_number:03d}.png")
 
 
-def save_comparison_a4(items, folder, invert, ignore_straw):
+def save_comparison_a4(items, folder, invert, ignore_straw, on_item_done=None):
+    items = iter(items)
     page_w, page_h = A4_PORTRAIT_300DPI
     row_gap = 20
     image_gap = 20
@@ -75,10 +88,17 @@ def save_comparison_a4(items, folder, invert, ignore_straw):
     left_x = PAGE_MARGIN
     right_x = PAGE_MARGIN + image_w + image_gap
 
-    for page_number, start in enumerate(range(0, len(items), 4), start=1):
+    page_number = 0
+    item_number = 0
+    while True:
+        first_item = next(items, None)
+        if first_item is None:
+            break
+        page_number += 1
         page = Image.new("RGB", A4_PORTRAIT_300DPI, "white")
         draw = ImageDraw.Draw(page)
-        for offset, (name, img, seg_map, _discard_mask) in enumerate(items[start:start + 4]):
+        for offset, item in enumerate(chain((first_item,), islice(items, 3))):
+            name, img, seg_map, _discard_mask = item
             row_y = PAGE_MARGIN + offset * (row_h + row_gap)
             filename = _fit_text(draw, os.path.basename(name), font, page_w - 2 * PAGE_MARGIN)
             draw.text((left_x + 4, row_y + 2), filename, fill="black", font=font)
@@ -89,4 +109,7 @@ def save_comparison_a4(items, folder, invert, ignore_straw):
             map_rgb = cv2.cvtColor(create_color_map(shown_map, invert=invert), cv2.COLOR_BGR2RGB)
             _paste_centered(page, cv2.cvtColor(img, cv2.COLOR_BGR2RGB), left_x, row_y + label_h, image_w, image_h)
             _paste_centered(page, map_rgb, right_x, row_y + label_h, image_w, image_h)
+            item_number += 1
+            if on_item_done is not None:
+                on_item_done(item_number)
         _save_page(page, folder, f"comparativo_A4_{page_number:03d}.png")
